@@ -3,7 +3,8 @@ import { KIND_COLORS, dataColor, hashColor, processKind } from './palette.js';
 
 const ROLE_FIXED = 0;
 const ROLE_BODY = 1;
-const PIPE_SCALE = 0.5;
+const PIPE_SCALE = 0.38;
+export const DEFAULT_DIM_OPACITY = 0.15;
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -25,8 +26,9 @@ class Batch {
     this.owner = [];
     this.role = [];
     this.shade = [];
+    this.key = [];
   }
-  add(x, y, z, color, { scale = 1, owner = -1, role = ROLE_FIXED, shade = 1 } = {}) {
+  add(x, y, z, color, { scale = 1, owner = -1, role = ROLE_FIXED, shade = 1, key = '' } = {}) {
     this.pos.push(x + 0.5, y + 0.5, z + 0.5);
     this.scale.push(scale);
     const j = jitter(x, y, z);
@@ -34,28 +36,101 @@ class Batch {
     this.owner.push(owner);
     this.role.push(role);
     this.shade.push(shade * j);
+    this.key.push(key);
     return this.scale.length - 1;
   }
   get count() {
     return this.scale.length;
   }
+  matrix(i) {
+    const s = this.scale[i];
+    _v.set(this.pos[3 * i], this.pos[3 * i + 1], this.pos[3 * i + 2]);
+    _s.set(s, s, s);
+    return _m.compose(_v, _q, _s);
+  }
   mesh(material) {
-    const n = this.count;
-    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(1, n));
-    mesh.count = n;
-    for (let i = 0; i < n; i++) {
-      const s = this.scale[i];
-      _v.set(this.pos[3 * i], this.pos[3 * i + 1], this.pos[3 * i + 2]);
-      _s.set(s, s, s);
-      _m.compose(_v, _q, _s);
-      mesh.setMatrixAt(i, _m);
-      _c.setRGB(this.color[3 * i], this.color[3 * i + 1], this.color[3 * i + 2]);
-      mesh.setColorAt(i, _c);
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(1, this.count));
+    mesh.count = this.count;
+    for (let i = 0; i < this.count; i++) {
+      mesh.setMatrixAt(i, this.matrix(i));
+      mesh.setColorAt(i, _c.setRGB(this.color[3 * i], this.color[3 * i + 1], this.color[3 * i + 2]));
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     return mesh;
+  }
+}
+
+/** One batch drawn as two instanced meshes: the normal voxels, and the dimmed ones see-through. Hidden ones are left out. */
+class SplitMesh {
+  constructor(batch, group, dimOpacity) {
+    this.batch = batch;
+    this.colors = Float32Array.from(batch.color);
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const capacity = Math.max(1, batch.count);
+    this.normal = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), capacity);
+    this.dim = new THREE.InstancedMesh(
+      geometry,
+      new THREE.MeshLambertMaterial({ transparent: true, opacity: dimOpacity, depthWrite: false }),
+      capacity,
+    );
+    this.dim.renderOrder = 1;
+    this.slot = new Int32Array(batch.count);
+    this.inDim = new Uint8Array(batch.count);
+    this.back = { normal: new Int32Array(capacity), dim: new Int32Array(capacity) };
+    group.add(this.normal, this.dim);
+    this.rebuild(() => 0);
+  }
+
+  get meshes() {
+    return [this.normal, this.dim];
+  }
+
+  /** `state(i)` is 0 for normal, 1 for dimmed and 2 for hidden. */
+  rebuild(state) {
+    let n = 0;
+    let d = 0;
+    for (let i = 0; i < this.batch.count; i++) {
+      const s = state(i);
+      this.inDim[i] = s;
+      if (s === 2) continue;
+      const dim = s === 1;
+      const mesh = dim ? this.dim : this.normal;
+      const j = dim ? d++ : n++;
+      this.slot[i] = j;
+      (dim ? this.back.dim : this.back.normal)[j] = i;
+      mesh.setMatrixAt(j, this.batch.matrix(i));
+      mesh.setColorAt(j, _c.setRGB(this.colors[3 * i], this.colors[3 * i + 1], this.colors[3 * i + 2]));
+    }
+    this.normal.count = n;
+    this.dim.count = d;
+    for (const mesh of this.meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      mesh.visible = mesh.count > 0;
+    }
+  }
+
+  setColor(i, color) {
+    this.colors[3 * i] = color.r;
+    this.colors[3 * i + 1] = color.g;
+    this.colors[3 * i + 2] = color.b;
+    if (this.inDim[i] !== 2) (this.inDim[i] ? this.dim : this.normal).setColorAt(this.slot[i], color);
+  }
+
+  commitColors() {
+    for (const mesh of this.meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+
+  /** The batch index behind a raycast hit on either mesh, or -1. */
+  indexOf(mesh, instanceId) {
+    if (mesh === this.normal) return this.back.normal[instanceId];
+    if (mesh === this.dim) return this.back.dim[instanceId];
+    return -1;
+  }
+
+  setDimOpacity(opacity) {
+    this.dim.material.opacity = opacity;
   }
 }
 
@@ -69,9 +144,8 @@ export function makeLabel(text, { height = 1.4, color = '#ffffff', background = 
   canvas.height = 64;
   ctx.font = font;
   ctx.fillStyle = background;
-  const r = 14;
   ctx.beginPath();
-  ctx.roundRect(0, 0, width, 64, r);
+  ctx.roundRect(0, 0, width, 64, 14);
   ctx.fill();
   ctx.fillStyle = color;
   ctx.textBaseline = 'middle';
@@ -85,13 +159,27 @@ export function makeLabel(text, { height = 1.4, color = '#ffffff', background = 
   return sprite;
 }
 
+/** Text painted flat on a district floor, reading north from the default camera. */
+function makeFloorLabel(text, { height, maxWidth, color }) {
+  const sprite = makeLabel(text, { color, background: 'rgba(8,12,20,0.35)' });
+  const map = sprite.material.map;
+  const aspect = map.image.width / map.image.height;
+  const h = Math.min(height, maxWidth / aspect);
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(h * aspect, h),
+    new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false }),
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
 function floorTexture(color) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 2;
   const ctx = canvas.getContext('2d');
-  const a = color.clone();
   const b = color.clone().multiplyScalar(0.9);
-  ctx.fillStyle = `#${a.getHexString()}`;
+  ctx.fillStyle = `#${color.getHexString()}`;
   ctx.fillRect(0, 0, 2, 2);
   ctx.fillStyle = `#${b.getHexString()}`;
   ctx.fillRect(0, 0, 1, 1);
@@ -120,8 +208,13 @@ export class WorldView {
     this.edges = world.edges;
     this.proxies = [];
     this.labels = [];
+    this.floors = new Map();
     this.nodeColors = new Map();
     this.tints = new Map();
+    this.dimmed = new Set();
+    this.hidden = new Set();
+    this.dimOpacity = DEFAULT_DIM_OPACITY;
+    this.markerSource = null;
     this.build();
   }
 
@@ -132,44 +225,43 @@ export class WorldView {
 
     for (const node of this.world.nodes) {
       const idx = this.nodeIndex.get(node.id);
+      const key = `n:${node.id}`;
       const [x, y, z, w, h, d] = node.box;
       if (node.kind === 'workflow') {
         const color = node.id === root.id ? new THREE.Color('#2a3446') : hashColor(node.fqn, 0.35, 0.36 + 0.06 * depthOf(node));
         this.nodeColors.set(node.id, color);
-        const floor = new THREE.Mesh(
-          new THREE.BoxGeometry(w, 1, d),
-          new THREE.MeshLambertMaterial({ map: floorTexture(color) }),
-        );
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 1, d), new THREE.MeshLambertMaterial({ map: floorTexture(color) }));
         floor.material.map.repeat.set(w / 2, d / 2);
         floor.position.set(x + w / 2, y + 0.5, z + d / 2);
-        floor.userData = { type: 'node', id: node.id };
+        floor.userData = { type: 'node', id: node.id, key };
         this.group.add(floor);
         this.proxies.push(floor);
+        this.floors.set(node.id, floor);
         const wall = color.clone().multiplyScalar(0.7);
         const gates = new Set([...node.inputs, ...node.outputs].map((p) => p.pos.join(',')));
         for (let i = 0; i < w; i++) {
-          for (const zz of [z, z + d - 1]) if (!gates.has(`${x + i},${y + 1},${zz}`)) solid.add(x + i, y + 1, zz, wall);
+          for (const zz of [z, z + d - 1]) if (!gates.has(`${x + i},${y + 1},${zz}`)) solid.add(x + i, y + 1, zz, wall, { key });
         }
         for (let k = 1; k < d - 1; k++) {
-          for (const xx of [x, x + w - 1]) if (!gates.has(`${xx},${y + 1},${z + k}`)) solid.add(xx, y + 1, z + k, wall);
+          for (const xx of [x, x + w - 1]) if (!gates.has(`${xx},${y + 1},${z + k}`)) solid.add(xx, y + 1, z + k, wall, { key });
         }
         for (const p of [...node.inputs, ...node.outputs]) {
-          solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type));
-          solid.add(p.pos[0], p.pos[1] + 1, p.pos[2], new THREE.Color('#e8edf5'), { scale: 0.8 });
+          solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type), { key });
+          solid.add(p.pos[0], p.pos[1] + 1, p.pos[2], new THREE.Color('#e8edf5'), { scale: 0.8, key });
         }
-        const label = makeLabel(node.name, { height: node.id === root.id ? 6 : 3.2, color: '#fff7d6' });
-        label.position.set(x + w / 2, y + 7 + (node.id === root.id ? 6 : 0), z + 2);
-        label.userData = { kind: 'workflow', id: node.id, always: true };
+        const label = makeFloorLabel(node.name, { height: node.id === root.id ? 4.5 : 3.5, maxWidth: w - 6, color: '#fff7d6' });
+        const lh = label.geometry.parameters.height;
+        label.position.set(x + 3 + label.geometry.parameters.width / 2, y + 1.03, z + 1.4 + lh / 2);
+        label.userData = { kind: 'workflow', id: node.id, key, always: true };
         this.labels.push(label);
         continue;
       }
       if (node.kind === 'value') {
-        const vkind = node.detail.value_kind;
-        const color = new THREE.Color(KIND_COLORS[vkind] || KIND_COLORS.value);
+        const color = new THREE.Color(KIND_COLORS[node.detail.value_kind] || KIND_COLORS.value);
         this.nodeColors.set(node.id, color);
         for (let i = 0; i < w; i++)
           for (let j = 0; j < h; j++)
-            for (let k = 0; k < d; k++) solid.add(x + i, y + j, z + k, color, { owner: idx, role: ROLE_BODY, shade: (i + j + k) % 2 ? 0.85 : 1 });
+            for (let k = 0; k < d; k++) solid.add(x + i, y + j, z + k, color, { owner: idx, role: ROLE_BODY, shade: (i + j + k) % 2 ? 0.85 : 1, key });
       } else {
         const color = new THREE.Color(KIND_COLORS[processKind(node)]);
         this.nodeColors.set(node.id, color);
@@ -180,29 +272,29 @@ export class WorldView {
               if (!surface) continue;
               let shade = 1;
               if (j === 0) shade = 0.62;
-              else if (j === h - 1) shade = (i === 0 || i === w - 1 || k === 0 || k === d - 1) ? 0.78 : 0.9;
+              else if (j === h - 1) shade = i === 0 || i === w - 1 || k === 0 || k === d - 1 ? 0.78 : 0.9;
               else {
                 const along = i === 0 || i === w - 1 ? k : i;
                 if (j % 2 === 1 && along % 2 === 1 && along > 0 && along < (i === 0 || i === w - 1 ? d - 1 : w - 1)) shade = 1.45;
               }
-              solid.add(x + i, y + j, z + k, color, { owner: idx, role: ROLE_BODY, shade });
+              solid.add(x + i, y + j, z + k, color, { owner: idx, role: ROLE_BODY, shade, key });
             }
       }
-      for (const p of node.inputs) solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type), { scale: 0.86 });
-      for (const p of node.outputs) if (!p.hidden) solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type), { scale: 0.86 });
+      for (const p of node.inputs) solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type), { scale: 0.86, key });
+      for (const p of node.outputs) if (!p.hidden) solid.add(p.pos[0], p.pos[1], p.pos[2], dataColor(p.data_type), { scale: 0.86, key });
       const proxy = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, h + 0.2, d + 0.2), new THREE.MeshBasicMaterial({ visible: false }));
       proxy.position.set(x + w / 2, y + h / 2, z + d / 2);
-      proxy.userData = { type: 'node', id: node.id };
+      proxy.userData = { type: 'node', id: node.id, key };
       this.group.add(proxy);
       this.proxies.push(proxy);
       const label = makeLabel(node.name, { height: node.kind === 'value' ? 0.9 : 1.2 });
       label.position.set(x + w / 2, y + h + 1.2, z + d / 2);
-      label.userData = { kind: node.kind, id: node.id, range: node.kind === 'value' ? 45 : 80 };
+      label.userData = { kind: node.kind, id: node.id, key, range: node.kind === 'value' ? 45 : 80 };
       this.labels.push(label);
     }
 
-    this.towerOwner = new Map();
     for (const source of this.world.config) {
+      const key = `t:${source.name}`;
       const [x, y, z, w, h, d] = source.tower;
       const color = hashColor(`config:${source.name}`, 0.5, 0.55);
       for (let i = 0; i < w; i++)
@@ -210,24 +302,22 @@ export class WorldView {
           for (let k = 0; k < d; k++) {
             if (!(i === 0 || i === w - 1 || k === 0 || k === d - 1 || j === h - 1)) continue;
             const shade = j % 3 === 2 ? 0.7 : (i + k) % 2 ? 0.92 : 1.05;
-            solid.add(x + i, y + j, z + k, color, { shade });
+            solid.add(x + i, y + j, z + k, color, { shade, key });
           }
-      solid.add(x + 2, y + h, z + 2, new THREE.Color('#fff2a8'), { scale: 0.7 });
+      solid.add(x + 2, y + h, z + 2, new THREE.Color('#fff2a8'), { scale: 0.7, key });
       const proxy = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ visible: false }));
       proxy.position.set(x + w / 2, y + h / 2, z + d / 2);
-      proxy.userData = { type: 'tower', name: source.name };
+      proxy.userData = { type: 'tower', name: source.name, key };
       this.group.add(proxy);
       this.proxies.push(proxy);
       const label = makeLabel(source.name === 'base' ? 'config: base' : `profile: ${source.name}`, { height: 2.2, color: '#d8f3ff' });
       label.position.set(x + w / 2, y + h + 3, z + d / 2);
-      label.userData = { kind: 'tower', always: true };
+      label.userData = { kind: 'tower', key, always: true };
       this.labels.push(label);
     }
 
     this.solidBatch = solid;
-    this.solid = solid.mesh(new THREE.MeshLambertMaterial());
-    this.group.add(this.solid);
-    this.baseColors = Float32Array.from(solid.color);
+    this.solid = new SplitMesh(solid, this.group, this.dimOpacity);
 
     const pipes = new Batch();
     const at = new Map();
@@ -235,19 +325,17 @@ export class WorldView {
     for (const edge of this.edges) {
       const color = dataColor(edge.data_type);
       for (const [x, y, z] of pathVoxels(edge.path, false)) {
-        const key = `${x},${y},${z}`;
-        let i = at.get(key);
+        const k = `${x},${y},${z}`;
+        let i = at.get(k);
         if (i === undefined) {
           i = pipes.add(x, y, z, color, { scale: PIPE_SCALE });
-          at.set(key, i);
+          at.set(k, i);
           this.pipeEdges.push([]);
         }
         this.pipeEdges[i].push(edge.id);
       }
     }
-    this.pipes = pipes.mesh(new THREE.MeshLambertMaterial());
-    this.pipes.userData = { type: 'pipes' };
-    this.group.add(this.pipes);
+    this.pipes = new SplitMesh(pipes, this.group, this.dimOpacity);
     for (const label of this.labels) this.group.add(label);
 
     this.highlight = null;
@@ -256,10 +344,7 @@ export class WorldView {
     this.beams = null;
 
     const [rx, , rz, rw, , rd] = root.box;
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(rw * 3 + 400, rd * 3 + 400),
-      new THREE.MeshLambertMaterial({ color: '#141b27' }),
-    );
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(rw * 3 + 400, rd * 3 + 400), new THREE.MeshLambertMaterial({ color: '#141b27' }));
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(rx + rw / 2, -0.02, rz + rd / 2);
     this.group.add(ground);
@@ -271,6 +356,26 @@ export class WorldView {
 
   boxOf(id) {
     return this.nodes.get(id).box;
+  }
+
+  /** Everything a click can land on: the node and tower proxies, then both halves of the pipes. */
+  get pickables() {
+    return [...this.proxies, ...this.pipes.meshes];
+  }
+
+  /** What a raycast hit is: a node, a tower or a pipe, and whether it is dimmed; null for hidden things. */
+  resolveHit(hit) {
+    if (this.pipes.meshes.includes(hit.object)) {
+      const i = this.pipes.indexOf(hit.object, hit.instanceId);
+      const edges = (this.pipeEdges[i] || []).filter((e) => !this.hidden.has(`e:${e}`));
+      const live = edges.find((e) => !this.dimmed.has(`e:${e}`));
+      return edges.length ? { type: 'edge', id: live ?? edges[0], dimmed: live === undefined } : null;
+    }
+    const u = hit.object.userData;
+    if (this.hidden.has(u.key)) return null;
+    if (u.type === 'tower') return { type: 'tower', id: u.name, dimmed: this.dimmed.has(u.key) };
+    if (u.type === 'node') return { type: 'node', id: u.id, dimmed: this.dimmed.has(u.key) };
+    return null;
   }
 
   /** Recolour every building by a node -> colour function and re-apply the simulation tints. */
@@ -301,10 +406,55 @@ export class WorldView {
       const id = ids[b.owner[i]];
       const base = this.tints.get(id) || this.nodeColors.get(id);
       const s = b.shade[i];
-      _c.setRGB(Math.min(1, base.r * s), Math.min(1, base.g * s), Math.min(1, base.b * s));
-      this.solid.setColorAt(i, _c);
+      this.solid.setColor(i, _c.setRGB(Math.min(1, base.r * s), Math.min(1, base.g * s), Math.min(1, base.b * s)));
     }
-    this.solid.instanceColor.needsUpdate = true;
+    this.solid.commitColors();
+  }
+
+  /** Dim every object whose key is in `keys` (n:<node>, e:<edge>, t:<tower>); a shared pipe voxel dims once all its edges do. */
+  setDimmed(keys) {
+    this.dimmed = new Set(keys);
+    this.refresh();
+  }
+
+  /** Leave out every object whose key is in `keys`; a shared pipe voxel goes once all its edges are hidden. */
+  setHidden(keys) {
+    this.hidden = new Set(keys);
+    this.refresh();
+  }
+
+  refresh() {
+    const b = this.solidBatch;
+    const { dimmed, hidden } = this;
+    this.solid.rebuild((i) => (hidden.has(b.key[i]) ? 2 : dimmed.has(b.key[i]) ? 1 : 0));
+    this.pipes.rebuild((i) => {
+      const keys = this.pipeEdges[i].map((e) => `e:${e}`);
+      if (keys.every((k) => hidden.has(k))) return 2;
+      return keys.every((k) => hidden.has(k) || dimmed.has(k)) ? 1 : 0;
+    });
+    for (const floor of this.floors.values()) floor.visible = !hidden.has(floor.userData.key);
+    this.applyDimOpacity();
+    if (this.markerSource) this.setConfigMarkers(this.markerSource);
+  }
+
+  setDimOpacity(opacity) {
+    this.dimOpacity = opacity;
+    this.solid.setDimOpacity(opacity);
+    this.pipes.setDimOpacity(opacity);
+    this.applyDimOpacity();
+  }
+
+  applyDimOpacity() {
+    for (const [id, floor] of this.floors) {
+      const dim = this.dimmed.has(`n:${id}`);
+      const m = floor.material;
+      if (m.transparent !== dim) m.needsUpdate = true;
+      m.transparent = dim;
+      m.depthWrite = !dim;
+      m.opacity = dim ? Math.max(this.dimOpacity, 0.08) : 1;
+    }
+    for (const label of this.labels) label.material.opacity = this.dimmed.has(label.userData.key) ? Math.min(1, this.dimOpacity * 2) : 1;
+    for (const mesh of this.overlay.children) if (mesh.userData.dim) mesh.material.opacity = this.dimOpacity;
   }
 
   /** Draw the given edges again as larger glowing voxels. */
@@ -321,9 +471,9 @@ export class WorldView {
     const c = new THREE.Color(color);
     for (const id of edgeIds) {
       for (const [x, y, z] of pathVoxels(this.edges[id].path, true)) {
-        const key = `${x},${y},${z}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        const k = `${x},${y},${z}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
         batch.add(x, y, z, c, { scale: 0.78 });
       }
     }
@@ -346,9 +496,8 @@ export class WorldView {
       if (!t) continue;
       const [x, y, z, w, h, d] = t.tower;
       const color = hashColor(`config:${source}`, 0.7, 0.65);
-      const top = new THREE.Vector3(x + w / 2, y + h + 0.5, z + d / 2);
       const [nx, ny, nz, nw, nh, nd] = this.boxOf(nodeId);
-      pts.push(top, new THREE.Vector3(nx + nw / 2, ny + nh, nz + nd / 2));
+      pts.push(new THREE.Vector3(x + w / 2, y + h + 0.5, z + d / 2), new THREE.Vector3(nx + nw / 2, ny + nh, nz + nd / 2));
       cols.push(color.r, color.g, color.b, color.r, color.g, color.b);
     }
     const geometry = new THREE.BufferGeometry().setFromPoints(pts);
@@ -359,37 +508,39 @@ export class WorldView {
 
   /** Small roof markers driven by the active config: a flag where a process publishes, a cube where it has ext.* settings. */
   setConfigMarkers(effectiveFor) {
+    this.markerSource = effectiveFor;
     for (const child of [...this.overlay.children]) {
       this.overlay.remove(child);
       child.geometry?.dispose();
+      child.material?.dispose();
     }
-    const batch = new Batch();
+    const normal = new Batch();
+    const dim = new Batch();
     for (const node of this.world.nodes) {
-      if (node.kind !== 'process') continue;
+      if (node.kind !== 'process' || this.hidden.has(`n:${node.id}`)) continue;
+      const batch = this.dimmed.has(`n:${node.id}`) ? dim : normal;
       const eff = effectiveFor(node);
       const [x, y, z, w, h, d] = node.box;
       const publish = eff.get('publishDir');
       if (publish && !/enabled\s*:\s*false/.test(publish.value)) {
-        const px = x + w - 1, pz = z;
-        for (let j = 0; j < 3; j++) batch.add(px, y + h + j, pz, new THREE.Color('#d9dde4'), { scale: 0.35 });
-        batch.add(px - 1, y + h + 2, pz, new THREE.Color('#ff5a5a'), { scale: 0.8 });
+        for (let j = 0; j < 3; j++) batch.add(x + w - 1, y + h + j, z, new THREE.Color('#d9dde4'), { scale: 0.35 });
+        batch.add(x + w - 2, y + h + 2, z, new THREE.Color('#ff5a5a'), { scale: 0.8 });
       }
       if ([...eff.keys()].some((k) => k.startsWith('ext.'))) batch.add(x + 1, y + h, z + d - 2, new THREE.Color('#5ff0ff'), { scale: 0.6 });
     }
-    if (batch.count) this.overlay.add(batch.mesh(new THREE.MeshLambertMaterial()));
+    if (normal.count) this.overlay.add(normal.mesh(new THREE.MeshLambertMaterial()));
+    if (dim.count) {
+      const mesh = dim.mesh(new THREE.MeshLambertMaterial({ transparent: true, opacity: this.dimOpacity, depthWrite: false }));
+      mesh.userData.dim = true;
+      this.overlay.add(mesh);
+    }
   }
 
   updateLabels(camera, showLabels) {
     for (const label of this.labels) {
-      if (!showLabels) {
-        label.visible = false;
-        continue;
-      }
-      if (label.userData.always) {
-        label.visible = true;
-        continue;
-      }
-      label.visible = camera.position.distanceTo(label.position) < (label.userData.range || 80);
+      if (!showLabels || this.hidden.has(label.userData.key)) label.visible = false;
+      else if (label.userData.always) label.visible = true;
+      else label.visible = camera.position.distanceTo(label.position) < (label.userData.range || 80);
     }
   }
 }

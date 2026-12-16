@@ -3,7 +3,8 @@ import { CameraRig } from './camera.js';
 import { DATA_COLORS, KIND_COLORS, KIND_LABELS, hashColor, processKind } from './palette.js';
 import { Simulation } from './sim.js';
 import { Tracer, effectiveConfig } from './trace.js';
-import { WorldView, pathPoints } from './voxels.js';
+import { Declutter, edgeKey, nodeKey, towerKey } from './declutter.js';
+import { DEFAULT_DIM_OPACITY, WorldView, pathPoints } from './voxels.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -62,9 +63,23 @@ function containerTool(node) {
 }
 
 const legendEntries = new Map();
+const legendNodes = new Map();
+
+function legendAdd(key, color, node) {
+  if (!legendEntries.has(key)) {
+    legendEntries.set(key, color);
+    legendNodes.set(key, []);
+  }
+  legendNodes.get(key).push(node.id);
+}
 
 function colorFor(node) {
-  if (node.kind === 'value') return new THREE.Color(KIND_COLORS[node.detail.value_kind] || KIND_COLORS.value);
+  if (node.kind === 'value') {
+    const kind = KIND_COLORS[node.detail.value_kind] ? node.detail.value_kind : 'value';
+    const color = new THREE.Color(KIND_COLORS[kind]);
+    legendAdd(KIND_LABELS[kind], color, node);
+    return color;
+  }
   const mode = state.colorMode;
   let key = null;
   let color = null;
@@ -94,25 +109,86 @@ function colorFor(node) {
       key = mode === 'cpus' ? `${n} CPU` : `${+n.toFixed(2)} GB`;
     }
   }
-  if (!legendEntries.has(key)) legendEntries.set(key, color);
+  legendAdd(key, color, node);
   return color;
 }
 
 function recolor() {
   legendEntries.clear();
+  legendNodes.clear();
   view.recolor(colorFor);
+  const isValue = (k) => legendNodes.get(k).every((id) => nodes.get(id).kind === 'value');
   const sorted = [...legendEntries.entries()].sort((a, b) => {
+    if (isValue(a[0]) !== isValue(b[0])) return isValue(a[0]) ? 1 : -1;
     const na = parseFloat(a[0]), nb = parseFloat(b[0]);
     return !isNaN(na) && !isNaN(nb) ? na - nb : a[0].localeCompare(b[0]);
   });
-  $('color-legend').innerHTML = sorted.map(([k, c]) => `<div><span class="swatch" style="background:${hex(c)}"></span>${esc(k)}</div>`).join('');
+  $('color-legend').innerHTML = sorted
+    .map(([k, c]) => `<div class="legend-item" data-building="${esc(k)}" title="Click to hide or show"><span class="swatch" style="background:${hex(c)}"></span>${esc(k)} <small class="muted">${legendNodes.get(k).length}</small></div>`)
+    .join('');
   $('color-legend-title').textContent = `Buildings: ${$('color-mode').selectedOptions[0].textContent}`;
+  updateLegends();
 }
 
 $('legend').innerHTML = Object.entries(DATA_COLORS)
-  .filter(([k]) => world.edges.some((e) => e.data_type === k) || world.nodes.some((n) => n.inputs.some((p) => p.data_type === k)))
-  .map(([k, c]) => `<div><span class="swatch" style="background:${c}"></span>${k}</div>`)
+  .filter(([k]) => world.edges.some((e) => e.data_type === k))
+  .map(([k, c]) => `<div class="legend-item" data-type="${k}" title="Click to hide or show"><span class="swatch" style="background:${c}"></span>${k} <small class="muted">${world.edges.filter((e) => e.data_type === k).length}</small></div>`)
   .join('');
+
+// ---------- hiding by legend ----------
+
+const HIDE_STORE = `3d-nextflow-explorer:hide:${world.meta.name}`;
+const hide = (() => {
+  const saved = JSON.parse(localStorage.getItem(HIDE_STORE) || '{}');
+  return { nodes: new Set(saved.nodes || []), types: new Set(saved.types || []) };
+})();
+
+function applyHidden() {
+  localStorage.setItem(HIDE_STORE, JSON.stringify({ nodes: [...hide.nodes], types: [...hide.types] }));
+  const keys = [...hide.nodes].map(nodeKey);
+  for (const e of world.edges) {
+    if (hide.types.has(e.data_type) || hide.nodes.has(e.src) || hide.nodes.has(e.dst)) keys.push(edgeKey(e.id));
+  }
+  view.setHidden(keys);
+  for (const p of sim.packets) p.mesh.visible = !view.hidden.has(edgeKey(p.edge.id));
+  document.querySelectorAll('#tree [data-select]').forEach((el) => el.classList.toggle('off', hide.nodes.has(el.dataset.select)));
+  updateLegends();
+}
+
+function updateLegends() {
+  document.querySelectorAll('#legend [data-type]').forEach((el) => el.classList.toggle('off', hide.types.has(el.dataset.type)));
+  document.querySelectorAll('#color-legend [data-building]').forEach((el) => {
+    const ids = legendNodes.get(el.dataset.building) || [];
+    const n = ids.filter((id) => hide.nodes.has(id)).length;
+    el.classList.toggle('off', n > 0 && n === ids.length);
+    el.classList.toggle('partial', n > 0 && n < ids.length);
+  });
+  $('legend-show-all').classList.toggle('hidden', !hide.types.size);
+  $('color-legend-show-all').classList.toggle('hidden', !hide.nodes.size);
+}
+
+$('legend').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-type]')?.dataset.type;
+  if (!t) return;
+  hide.types.has(t) ? hide.types.delete(t) : hide.types.add(t);
+  applyHidden();
+});
+$('color-legend').addEventListener('click', (e) => {
+  const k = e.target.closest('[data-building]')?.dataset.building;
+  if (!k) return;
+  const ids = legendNodes.get(k);
+  const allHidden = ids.every((id) => hide.nodes.has(id));
+  for (const id of ids) allHidden ? hide.nodes.delete(id) : hide.nodes.add(id);
+  applyHidden();
+});
+$('legend-show-all').addEventListener('click', () => {
+  hide.types.clear();
+  applyHidden();
+});
+$('color-legend-show-all').addEventListener('click', () => {
+  hide.nodes.clear();
+  applyHidden();
+});
 
 // ---------- config ----------
 
@@ -154,7 +230,7 @@ function treeHtml(id) {
   };
   const inner = calls.map((k) => (k.kind === 'workflow' ? treeHtml(k.id) : leaf(k))).join('') +
     (values.length ? `<details><summary class="muted">values (${values.length})</summary>${values.map(leaf).join('')}</details>` : '');
-  return `<details ${node.parent ? '' : 'open'}><summary data-select="${esc(id)}">▦ ${esc(node.name)} <small class="muted">${calls.length}</small></summary>${inner}</details>`;
+  return `<details><summary data-select="${esc(id)}">▦ ${esc(node.name)} <small class="muted">${calls.length}</small></summary>${inner}</details>`;
 }
 $('tree').innerHTML = treeHtml(world.meta.root) +
   `<details><summary class="muted">config (${world.config.length})</summary>${world.config
@@ -317,7 +393,11 @@ function renderInfo() {
   } else if (sel?.type === 'tower') {
     html = towerInfo(sel.id);
   }
-  $('info').innerHTML = html ? `<button style="float:right" data-close>✕</button>${html}` : '';
+  const dimmed = sel && isDimmed(sel);
+  $('info').innerHTML = html
+    ? `<div style="float:right;display:flex;gap:6px"><button data-dim-toggle title="Dim or undim this (H)">${dimmed ? 'Undim' : 'Dim'}</button><button data-close>✕</button></div>${html}`
+    : '';
+  updateViewOffset();
 }
 
 // ---------- selection ----------
@@ -365,7 +445,13 @@ function ride(edgeIds, endId) {
   const points = [];
   for (const id of edgeIds) {
     const pts = pathPoints(world.edges[id].path);
-    if (points.length && pts.length && points.at(-1).distanceTo(pts[0]) < 0.01) pts.shift();
+    const last = points.at(-1);
+    if (last && pts.length && last.distanceTo(pts[0]) < 0.01) pts.shift();
+    else if (last && pts.length) {
+      // hop over the process between its input and output rather than through it
+      const top = Math.max(last.y, pts[0].y) + 6;
+      points.push(last.clone().setY(top), pts[0].clone().setY(top));
+    }
     points.push(...pts);
   }
   view.highlightEdges(edgeIds, '#7dffb0');
@@ -377,9 +463,10 @@ function ride(edgeIds, endId) {
 }
 
 document.body.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-select],[data-ride],[data-tower],[data-selector],[data-close],[data-toggle-profile],.item[data-id]');
-  if (!t) return;
+  const t = e.target.closest('[data-select],[data-ride],[data-tower],[data-selector],[data-close],[data-dim-toggle],[data-toggle-profile],.item[data-id]');
+  if (!t || t.closest('#ctx-menu')) return;
   if (t.dataset.close !== undefined) return select(null);
+  if (t.dataset.dimToggle !== undefined) return toggleDim(state.selected);
   if (t.dataset.ride) return ride(t.dataset.ride.split(',').map(Number), t.dataset.end || null);
   if (t.dataset.select) return select({ type: 'node', id: t.dataset.select }, { focus: true });
   if (t.dataset.tower) return select({ type: 'tower', id: t.dataset.tower }, { focus: true });
@@ -432,26 +519,37 @@ $('search').addEventListener('keydown', (e) => {
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 
-function pick(clientX, clientY) {
+/** The first thing under the pointer; with preferLive, a dimmed object yields to a bright one behind it. */
+function pick(clientX, clientY, { preferLive = true } = {}) {
   if (rig.locked) pointer.set(0, 0);
   else pointer.set((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(pointer, camera);
-  const hits = raycaster.intersectObjects([...view.proxies, view.pipes], false);
-  for (const hit of hits) {
-    if (hit.object === view.pipes) return { type: 'edge', id: view.pipeEdges[hit.instanceId][0] };
-    const u = hit.object.userData;
-    if (u.type === 'tower') return { type: 'tower', id: u.name };
-    if (u.type === 'node') return { type: 'node', id: u.id };
+  let first = null;
+  for (const hit of raycaster.intersectObjects(view.pickables, false)) {
+    const target = view.resolveHit(hit);
+    if (!target) continue;
+    if (!preferLive || !target.dimmed) return target;
+    first ??= target;
   }
-  return null;
+  return first;
 }
 
 let down = null;
-canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }));
+canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY, button: e.button }));
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+  if (!down || down.button !== e.button || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
   $('profiles-menu').classList.add('hidden');
   $('search-results').classList.add('hidden');
+  if (e.button === 2 || (e.button === 0 && e.ctrlKey)) {
+    const target = pick(e.clientX, e.clientY, { preferLive: false });
+    if (rig.locked) {
+      rig.fly.unlock();
+      return openMenu(window.innerWidth / 2, window.innerHeight / 2, target);
+    }
+    return openMenu(e.clientX, e.clientY, target);
+  }
+  if (e.button !== 0) return;
   if (rig.ride) {
     rig.stopRide();
     updateHint();
@@ -462,22 +560,19 @@ canvas.addEventListener('pointerup', (e) => {
 });
 canvas.addEventListener('dblclick', (e) => {
   const hit = pick(e.clientX, e.clientY);
-  if (hit?.type === 'node') select(hit, { focus: true });
-  if (hit?.type === 'tower') select(hit, { focus: true });
+  if (hit?.type === 'node' || hit?.type === 'tower') select(hit, { focus: true });
 });
 
 let hoverAt = 0;
 canvas.addEventListener('pointermove', (e) => {
   const tip = $('tooltip');
-  if (rig.mode !== 'orbit' || e.buttons || performance.now() - hoverAt < 60) return;
+  if (rig.mode !== 'orbit' || e.buttons || !$('ctx-menu').classList.contains('hidden') || performance.now() - hoverAt < 60) return;
   hoverAt = performance.now();
-  pointer.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
-  raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObjects(view.proxies, false)[0];
+  const hit = pick(e.clientX, e.clientY);
   if (!hit) return tip.classList.add('hidden');
-  const u = hit.object.userData;
-  const text = u.type === 'tower' ? `config: ${u.name}` : `${nodes.get(u.id).name} · ${nodes.get(u.id).kind}`;
-  tip.textContent = text;
+  const name =
+    hit.type === 'tower' ? `config: ${hit.id}` : hit.type === 'edge' ? `pipe · ${world.edges[hit.id].data_type}` : `${nodes.get(hit.id).name} · ${nodes.get(hit.id).kind}`;
+  tip.textContent = hit.dimmed ? `${name} (dimmed)` : name;
   tip.style.left = `${e.clientX + 14}px`;
   tip.style.top = `${e.clientY + 12}px`;
   tip.classList.remove('hidden');
@@ -533,11 +628,14 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'o' || e.key === 'O') rig.focusBox(rootNode.box);
   else if (e.key === 'p' || e.key === 'P') $('sim-play').click();
   else if (e.key === 'l' || e.key === 'L') $('labels-toggle').click();
+  else if (e.key === 'h' && state.selected) toggleDim(state.selected);
+  else if (e.key === 'H') setDim([]);
   else if (e.key === '?') $('help').classList.toggle('hidden');
   else if (e.key === '/') {
     e.preventDefault();
     $('search').focus();
   } else if (e.key === 'Escape') {
+    closeMenu();
     if (rig.ride) {
       rig.stopRide();
       updateHint();
@@ -546,17 +644,180 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// ---------- dimming ----------
+
+const declutter = new Declutter(world, tracer);
+const DIM_STORE = `3d-nextflow-explorer:dim:${world.meta.name}`;
+const dim = {
+  keys: new Set(JSON.parse(localStorage.getItem(DIM_STORE) || '[]')),
+  opacity: +(localStorage.getItem(`${DIM_STORE}:opacity`) || DEFAULT_DIM_OPACITY),
+};
+
+function keyOf(target) {
+  if (target.type === 'node') return nodeKey(target.id);
+  if (target.type === 'edge') return edgeKey(target.id);
+  return towerKey(target.id);
+}
+
+function isDimmed(target) {
+  return dim.keys.has(keyOf(target));
+}
+
+function setDim(keys) {
+  dim.keys = new Set(keys);
+  localStorage.setItem(DIM_STORE, JSON.stringify([...dim.keys]));
+  view.setDimmed(dim.keys);
+  const n = world.nodes.filter((x) => dim.keys.has(nodeKey(x.id))).length;
+  const p = world.edges.filter((x) => dim.keys.has(edgeKey(x.id))).length;
+  $('dim-status').textContent = `${n} objects, ${p} pipes dimmed · show all`;
+  $('dim-status').classList.toggle('hidden', dim.keys.size === 0);
+  document.querySelectorAll('#tree [data-select]').forEach((el) => el.classList.toggle('dimmed', dim.keys.has(nodeKey(el.dataset.select))));
+  document.querySelectorAll('#tree [data-tower]').forEach((el) => el.classList.toggle('dimmed', dim.keys.has(towerKey(el.dataset.tower))));
+  renderInfo();
+}
+
+const addDim = (keys) => setDim([...dim.keys, ...keys]);
+const removeDim = (keys) => {
+  const drop = new Set(keys);
+  setDim([...dim.keys].filter((k) => !drop.has(k)));
+};
+
+/** H and the info panel button: a workflow dims with everything inside it, anything else on its own. */
+function toggleDim(target) {
+  if (!target) return;
+  const keys = target.type === 'node' && nodes.get(target.id).kind === 'workflow' ? declutter.contents(target.id) : [keyOf(target)];
+  isDimmed(target) ? removeDim(keys) : addDim(keys);
+}
+
+function menuItems(target) {
+  const items = [];
+  const item = (label, run, hint = '') => items.push({ label, run, hint });
+  const sep = () => items.length && items.at(-1) !== '-' && items.push('-');
+  if (target?.type === 'node') {
+    const node = nodes.get(target.id);
+    const dimmed = isDimmed(target);
+    items.push({ title: `${node.name} · ${node.kind}` });
+    item('Inspect', () => select(target));
+    item('Focus', () => select(target, { focus: true }));
+    sep();
+    if (node.kind === 'workflow') {
+      if (dimmed) item('Undim it and everything inside', () => removeDim(declutter.contents(node.id)));
+      else item('Dim it and everything inside', () => addDim(declutter.contents(node.id)));
+      item('Isolate: dim everything outside it', () => setDim(declutter.isolate(node.id)), 'keeps what feeds it and what it feeds');
+    } else {
+      if (dimmed) item('Undim', () => removeDim([nodeKey(node.id), ...declutter.pipesOf(node.id)]));
+      else {
+        item('Dim', () => addDim([nodeKey(node.id)]));
+        item('Dim with its pipes', () => addDim([nodeKey(node.id), ...declutter.pipesOf(node.id)]));
+      }
+      item('Isolate: dim everything else', () => setDim(declutter.isolate(node.id)), 'keeps its inputs and outputs, traced through gates');
+      if (node.kind === 'process' && processKind(node) === 'assertion') item('Dim every assertion gate and its pipes', () => addDim(declutter.assertions()));
+      if (node.kind === 'value') item('Dim every value and its pipes', () => addDim(declutter.values()));
+    }
+  } else if (target?.type === 'edge') {
+    const edge = world.edges[target.id];
+    items.push({ title: `Pipe · ${edge.data_type}` });
+    item('Inspect', () => select(target));
+    sep();
+    if (isDimmed(target)) item('Undim this pipe', () => removeDim([edgeKey(edge.id)]));
+    else item('Dim this pipe', () => addDim([edgeKey(edge.id)]));
+    item(`Dim every ${edge.data_type} pipe`, () => addDim(declutter.pipesOfType(edge.data_type)));
+    item(`Undim every ${edge.data_type} pipe`, () => removeDim(declutter.pipesOfType(edge.data_type)));
+  } else if (target?.type === 'tower') {
+    items.push({ title: target.id === 'base' ? 'Base config' : `Profile: ${target.id}` });
+    item('Inspect', () => select(target, { focus: true }));
+    sep();
+    if (isDimmed(target)) item('Undim this tower', () => removeDim([towerKey(target.id)]));
+    else item('Dim this tower', () => addDim([towerKey(target.id)]));
+  }
+  sep();
+  item('Dim every value and its pipes', () => addDim(declutter.values()));
+  item('Dim every assertion gate and its pipes', () => addDim(declutter.assertions()));
+  item('Dim every pipe', () => addDim(declutter.pipesOfType(null)));
+  item('Dim the config towers', () => addDim(declutter.towers()));
+  if (dim.keys.size) {
+    sep();
+    item('Undim everything', () => setDim([]), 'Shift+H');
+  }
+  return items;
+}
+
+let menuActions = [];
+function openMenu(x, y, target) {
+  const menu = $('ctx-menu');
+  $('tooltip').classList.add('hidden');
+  const items = menuItems(target);
+  menuActions = [];
+  menu.innerHTML =
+    items
+      .map((it) => {
+        if (it === '-') return '<div class="sep"></div>';
+        if (it.title) return `<div class="title">${esc(it.title)}</div>`;
+        menuActions.push(it.run);
+        return `<div class="item" data-action="${menuActions.length - 1}">${esc(it.label)}${it.hint ? `<small>${esc(it.hint)}</small>` : ''}</div>`;
+      })
+      .join('') +
+    `<div class="sep"></div><label class="strength">Dimness <input id="dim-strength" type="range" min="0.03" max="0.6" step="0.01" value="${dim.opacity}"></label>`;
+  menu.classList.remove('hidden');
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - height - 8)}px`;
+}
+
+function closeMenu() {
+  $('ctx-menu').classList.add('hidden');
+}
+
+$('ctx-menu').addEventListener('click', (e) => {
+  const action = e.target.closest('[data-action]');
+  if (!action) return;
+  closeMenu();
+  menuActions[+action.dataset.action]();
+});
+$('ctx-menu').addEventListener('input', (e) => {
+  if (e.target.id !== 'dim-strength') return;
+  dim.opacity = +e.target.value;
+  localStorage.setItem(`${DIM_STORE}:opacity`, String(dim.opacity));
+  view.setDimOpacity(dim.opacity);
+});
+window.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('#ctx-menu')) closeMenu();
+});
+window.addEventListener('wheel', closeMenu, { passive: true });
+$('tree').addEventListener('contextmenu', (e) => {
+  const t = e.target.closest('[data-select],[data-tower]');
+  if (!t) return;
+  e.preventDefault();
+  openMenu(e.clientX, e.clientY, t.dataset.select ? { type: 'node', id: t.dataset.select } : { type: 'tower', id: t.dataset.tower });
+});
+$('dim-status').addEventListener('click', () => setDim([]));
+
 // ---------- loop ----------
 
-function resize() {
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
-  camera.aspect = window.innerWidth / window.innerHeight;
+/** Centre the view on the space between the side panels rather than on the whole window. */
+function updateViewOffset() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const left = $('tree-panel').getBoundingClientRect().right;
+  const right = $('info').innerHTML ? w - $('info-panel').getBoundingClientRect().left : 0;
+  camera.setViewOffset(w, h, -(left - right) / 2, 0, w, h);
   camera.updateProjectionMatrix();
 }
+
+function resize() {
+  document.documentElement.style.setProperty('--top', `${$('topbar').offsetHeight + 8}px`);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  updateViewOffset();
+}
 window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe($('topbar'));
 resize();
 
+view.setDimOpacity(dim.opacity);
+setDim(dim.keys);
 recolor();
+applyHidden();
 refreshConfig();
 rig.focusBox(rootNode.box, { instant: true });
 updateHint();
@@ -574,4 +835,4 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
 });
 
-window.explorer = { world, view, tracer, sim, rig, select, ride, state };
+window.explorer = { world, view, tracer, sim, rig, select, ride, state, declutter, setDim, openMenu, closeMenu, camera };

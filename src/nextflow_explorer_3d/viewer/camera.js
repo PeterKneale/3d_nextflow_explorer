@@ -58,8 +58,12 @@ export class CameraRig {
     this.stopRide();
     const [x, y, z, w, h, d] = box;
     const target = new THREE.Vector3(x + w / 2, y + h / 2, z + d / 2);
-    const size = Math.max(w, d, h * 2, 8);
-    const offset = new THREE.Vector3(-0.35, 0.75, 1).normalize().multiplyScalar(size * 1.35 + 6);
+    const vfov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * this.camera.aspect);
+    // The side panels cover about a fifth of the width, so fit to what is left.
+    const fitW = (Math.max(w, 6) / 2 / Math.tan(hfov / 2)) * 1.3;
+    const fitD = (Math.max(d, 6) / 2 / Math.tan(vfov / 2)) * 1.1;
+    const offset = new THREE.Vector3(-0.2, 0.85, 1).normalize().multiplyScalar(Math.max(fitW, fitD, 14) + h);
     const position = target.clone().add(offset);
     if (instant) {
       this.camera.position.copy(position);

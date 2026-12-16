@@ -23,7 +23,9 @@ The tool is a pipeline of small stages, each with its own module under
 5. `world.py`: serialises it all to `world.json`. `cli.py` writes the bundle and serves it.
 6. `viewer/`: the browser side, plain ES modules on Three.js (vendored in `viewer/vendor/`, version
    0.170.0). `voxels.js` builds the scene, `trace.js` follows data through gates and merges config,
-   `sim.js` runs the simulation, `camera.js` holds the orbit and fly cameras, `app.js` wires the UI.
+   `sim.js` runs the simulation, `camera.js` holds the orbit and fly cameras, `declutter.js` picks
+   the sets of objects to dim, `app.js` wires the UI. Every voxel carries a key (`n:<node>`,
+   `e:<edge>`, `t:<tower>`); dimming and hiding work on those keys.
 
 `world.json` is the contract between the two halves. Change both sides together.
 
@@ -35,6 +37,9 @@ The tool is a pipeline of small stages, each with its own module under
   (`nextflow lint examples/demo_pipeline`), and update `tests/` when you change it.
 - `tests/test_layout.py` also runs against `../rna_cloud_alignment_pipeline` when that folder is
   present, as a large real pipeline.
+
+- `docs/screenshots/` holds the README images and the ride video, taken from the demo pipeline only.
+  Never take them from a pipeline that could name real samples.
 
 ## Commands
 

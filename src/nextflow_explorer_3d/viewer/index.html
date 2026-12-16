@@ -42,15 +42,16 @@
       <div id="profiles-menu" class="dropdown hidden"></div>
     </div>
     <label class="toggle"><input id="labels-toggle" type="checkbox" checked> Labels</label>
+    <button id="dim-status" class="hidden" title="Undim everything (Shift+H)"></button>
     <button id="help-btn" title="Controls (?)">?</button>
   </header>
 
   <aside id="tree-panel" class="panel">
     <h3>Pipeline</h3>
     <div id="tree"></div>
-    <h3>Pipe colours: data type</h3>
+    <h3>Pipe colours: data type <button id="legend-show-all" class="link hidden">show all</button></h3>
     <div id="legend"></div>
-    <h3 id="color-legend-title">Buildings</h3>
+    <h3><span id="color-legend-title">Buildings</span> <button id="color-legend-show-all" class="link hidden">show all</button></h3>
     <div id="color-legend"></div>
   </aside>
 
@@ -60,6 +61,7 @@
 
   <div id="crosshair" class="hidden"></div>
   <div id="tooltip" class="hidden"></div>
+  <div id="ctx-menu" class="hidden"></div>
   <div id="hint"></div>
 
   <div id="help" class="hidden">
@@ -72,13 +74,15 @@
         <li><b>Pipes</b> carry outputs to inputs. Long pipes rise over the buildings as skyways.</li>
         <li><b>Towers</b> to the north are config: the base config and each profile. Select one to see beams to the processes its selectors match. Roof flags mark processes that publish, cyan cubes mark ones with <code>ext.*</code> settings, under the active profiles.</li>
         <li>Select a process and use <b>ride ▶</b> beside an input or output to follow the data through the pipes and gates.</li>
+        <li><b>Right-click</b> anything (or Ctrl+click) to dim it, dim it with its pipes, or isolate it so everything else dims. Dimmed objects stay visible but see-through, and clicks pass through them to what is behind. The dimming is remembered for this pipeline.</li>
+        <li><b>Click a legend entry</b> on the left to hide every pipe of that data type or every building of that kind, and click it again to show them.</li>
       </ul>
       <h3>Orbit mode</h3>
       <p>Drag to rotate, right-drag to pan, scroll to zoom. Click to inspect, double-click to focus.</p>
       <h3>Fly mode (F)</h3>
       <p>Click to capture the mouse. W A S D to move, Space or E up, C or Q down, Shift to go fast. Click to inspect what is under the crosshair. Esc releases the mouse.</p>
       <h3>Keys</h3>
-      <p>F fly or orbit · O overview · P play or pause the simulation · L labels · / search · ? this help</p>
+      <p>F fly or orbit · O overview · P play or pause the simulation · L labels · H dim or undim the selection · Shift+H undim everything · / search · ? this help</p>
       <button id="help-close">Close</button>
     </div>
   </div>

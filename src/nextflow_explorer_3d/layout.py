@@ -10,9 +10,12 @@ PROCESS_W = 5
 PROCESS_H = 4
 ASSERT_H = 3
 VALUE_SIZE = 2
-MARGIN = 3
-ROW_GAP = 3
-SKYWAY_LEVELS = 3
+MARGIN = 6
+ROW_GAP = 6
+GAP_BASE = 8  # empty voxels either side of a column's lanes
+LANE_SPACING = 3
+SKYWAY_LEVELS = 5
+SKYWAY_SPACING = 2
 
 Point = tuple[int, int, int]
 
@@ -37,6 +40,7 @@ class _ScopePlan:
     column_x: list[int]  # start x of each column, local
     gap_start: list[int]  # start x of the gap before each column, and of the east gap last
     lanes: dict[tuple[str, int], tuple[int, int]] = field(default_factory=dict)  # (dst, port) -> (gap, lane)
+    trunks: dict[tuple[str, int], int] = field(default_factory=dict)  # (src, port) -> skyway level
     max_child_h: int = 0
 
 
@@ -93,12 +97,12 @@ class _Layouter:
         col_depths = []
         for c, column in enumerate(columns):
             plan.gap_start.append(x)
-            x += 5 + 2 * self._lane_count(plan, c)
+            x += GAP_BASE + LANE_SPACING * self._lane_count(plan, c)
             plan.column_x.append(x)
             x += max((self.size[cid][0] for cid in column), default=1)
             col_depths.append(sum(self.size[cid][2] for cid in column) + ROW_GAP * max(0, len(column) - 1))
         plan.gap_start.append(x)
-        x += 5 + 2 * self._lane_count(plan, n_layers)
+        x += GAP_BASE + LANE_SPACING * self._lane_count(plan, n_layers)
         inner_d = max(col_depths, default=4)
         n_gates = max(len(scope.inputs), len(scope.outputs))
         inner_d = max(inner_d, 2 * n_gates + 1, 4)
@@ -189,11 +193,12 @@ class _Layouter:
         src_layer = -1 if e.src == e.scope else plan.layers[e.src]
         dst_layer = plan.n_layers if e.dst == e.scope else plan.layers[e.dst]
         gap, lane = plan.lanes[(e.dst, e.dst_port)]
-        lane_x = scope_box.x + plan.gap_start[gap] + 3 + 2 * lane
+        lane_x = scope_box.x + plan.gap_start[gap] + GAP_BASE // 2 + LANE_SPACING * lane
         if dst_layer - src_layer == 1:
             points = [p, (lane_x, p[1], p[2]), (lane_x, p[1], q[2]), (lane_x, q[1], q[2]), q]
         else:
-            sky = scope_box.y + plan.max_child_h + 2 + lane % SKYWAY_LEVELS
+            level = plan.trunks.setdefault((e.src, e.src_port), len(plan.trunks)) % SKYWAY_LEVELS
+            sky = scope_box.y + plan.max_child_h + 3 + SKYWAY_SPACING * level
             rise_x = p[0] + 1
             points = [p, (rise_x, p[1], p[2]), (rise_x, sky, p[2]), (lane_x, sky, p[2]), (lane_x, sky, q[2]), (lane_x, q[1], q[2]), q]
         return _simplify(points)

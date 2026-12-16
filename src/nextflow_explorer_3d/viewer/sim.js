@@ -99,6 +99,7 @@ export class Simulation {
       for (let i = 1; i < points.length; i++) lengths.push(lengths[i - 1] + points[i].distanceTo(points[i - 1]));
       const mesh = new THREE.Mesh(this.geometry, this.material(edge.data_type));
       mesh.position.copy(points[0]);
+      mesh.visible = !this.view.hidden.has(`e:${edge.id}`);
       this.group.add(mesh);
       this.packets.push({ edge, points, lengths, travelled: 0, mesh });
     }

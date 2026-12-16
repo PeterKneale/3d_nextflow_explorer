@@ -3,6 +3,8 @@
 Point it at a folder that holds a Nextflow DSL2 pipeline and it builds a 3D voxel world of the
 workflow that you can explore in the browser.
 
+![The demo pipeline seen from above](docs/screenshots/overview.png)
+
 - **Districts** are workflows. A subworkflow is a walled terrace inside its parent, one level up.
   Its `take` inputs are gates on the west wall and its `emit` outputs are gates on the east wall.
 - **Buildings** are processes. Inputs stick out of the west face and outputs out of the east face,
@@ -19,6 +21,26 @@ Select a process to see its inputs and outputs, what feeds each input and what e
 to it under the profiles you turn on. Every link has a **ride ▶** button that flies the camera along
 the pipe from one module to the next. **Simulate** sends data through the pipeline: values fire
 first, a process runs when all its connected inputs have arrived, and packets travel the pipes.
+
+## Ride along
+
+A ride follows the pipes from one module to the next and hops over each building on the way. This
+one follows the fastq reads through the whole demo pipeline: `MERGE_LANES`, `TRIM_READS`,
+`MAP_READS`, `SORT_ALIGNMENTS`, `COUNT_FEATURES`, `NORMALISE_COUNTS`, `MERGE_COUNTS` and
+`SUMMARY_REPORT` ([full quality MP4](docs/screenshots/ride-fastq.mp4)).
+
+![A ride that follows the fastq reads through the demo pipeline](docs/screenshots/ride-fastq.gif)
+
+## Tour
+
+| | |
+|---|---|
+| ![A process and its info panel](docs/screenshots/inspect-process.png) | **Inspect a process.** Its ports, what feeds each input and what each output feeds, and the config that applies under the active profiles, with the file and line of each setting. |
+| ![A profile tower with beams to the processes it matches](docs/screenshots/config-profiles.png) | **Config towers.** Select a profile to see its settings and beams to every process its selectors match. Turn profiles on and off in the topbar. |
+| ![Inside a ride along a pipe](docs/screenshots/ride-pipe.png) | **Ride a pipe.** Every link in the info panel has a ride button. |
+| ![Packets moving through the pipeline](docs/screenshots/simulation.png) | **Simulate.** Processes turn amber while they run and green when done. |
+| ![The right-click menu with everything but one chain dimmed](docs/screenshots/declutter-menu.png) | **Dim to declutter.** Right-click anything to dim it, its pipes or everything except its upstream and downstream chain. Dimmed objects stay visible and faint, and the dimness slider sets how faint. |
+| ![Values and table pipes hidden from the legend](docs/screenshots/legend-hide.png) | **Hide by type.** Click an entry in the data type or building legend on the left to hide every pipe or building of that type, and click it again to show them. |
 
 ## Run it
 
@@ -50,6 +72,10 @@ opens the browser. Options:
 |---|---|
 | Orbit (default) | Drag to rotate, right-drag to pan, scroll to zoom. Click to inspect, double-click to focus. |
 | Fly (`F`) | Click to capture the mouse. `W A S D` move, `Space`/`E` up, `C`/`Q` down, `Shift` fast. Click to inspect what is under the crosshair. `Esc` releases the mouse. |
+
+Right-click (or `Ctrl`+click) anything for the dim menu. `H` dims or undims the selection and
+`Shift`+`H` undims everything. Dimmed objects and hidden legend entries are kept per pipeline in the
+browser's local storage.
 
 `O` overview, `P` play or pause the simulation, `L` labels, `/` search, `?` help.
 
