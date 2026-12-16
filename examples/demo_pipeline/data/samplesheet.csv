@@ -1,0 +1,4 @@
+sample,fastq
+sampleA,data/reads/sampleA_L001.fq
+sampleA,data/reads/sampleA_L002.fq
+sampleB,data/reads/sampleB_L001.fq

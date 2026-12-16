@@ -1,0 +1,4 @@
+chrA	demo	gene	1	30	.	+	.	gene_id "geneA1";
+chrA	demo	gene	31	60	.	+	.	gene_id "geneA2";
+chrB	demo	gene	1	35	.	-	.	gene_id "geneB1";
+chrB	demo	gene	36	61	.	-	.	gene_id "geneB2";

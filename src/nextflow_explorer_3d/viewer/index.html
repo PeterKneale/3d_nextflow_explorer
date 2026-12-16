@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D Nextflow Explorer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%221%22 y=%227%22 width=%226%22 height=%228%22 fill=%22%233f7fd8%22/%3E%3Crect x=%229%22 y=%223%22 width=%226%22 height=%2212%22 fill=%22%23e0a33a%22/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <header id="topbar">
+    <div class="brand">3D Nextflow Explorer <span id="pipeline-name"></span></div>
+    <div class="search">
+      <input id="search" type="search" placeholder="Find a process, workflow or value" autocomplete="off">
+      <div id="search-results" class="dropdown hidden"></div>
+    </div>
+    <button id="mode-btn" title="Toggle orbit and first-person fly (F)">Fly mode</button>
+    <button id="overview-btn" title="Show the whole pipeline (O)">Overview</button>
+    <div class="group">
+      <button id="sim-play" title="Run the dataflow simulation (P)">▶ Simulate</button>
+      <button id="sim-reset">Reset</button>
+      <input id="sim-speed" type="range" min="0.25" max="6" step="0.25" value="1" title="Simulation speed">
+      <span id="sim-status"></span>
+    </div>
+    <label class="select">Colour by
+      <select id="color-mode">
+        <option value="kind">Module type</option>
+        <option value="workflow">Subworkflow</option>
+        <option value="label">Resource label</option>
+        <option value="container">Container</option>
+        <option value="cpus">CPUs (active config)</option>
+        <option value="memory">Memory (active config)</option>
+      </select>
+    </label>
+    <div class="profiles">
+      <button id="profiles-btn" title="Choose which config profiles are active">Profiles: <span id="profiles-summary">base</span></button>
+      <div id="profiles-menu" class="dropdown hidden"></div>
+    </div>
+    <label class="toggle"><input id="labels-toggle" type="checkbox" checked> Labels</label>
+    <button id="help-btn" title="Controls (?)">?</button>
+  </header>
+
+  <aside id="tree-panel" class="panel">
+    <h3>Pipeline</h3>
+    <div id="tree"></div>
+    <h3>Pipe colours: data type</h3>
+    <div id="legend"></div>
+    <h3 id="color-legend-title">Buildings</h3>
+    <div id="color-legend"></div>
+  </aside>
+
+  <aside id="info-panel" class="panel">
+    <div id="info"></div>
+  </aside>
+
+  <div id="crosshair" class="hidden"></div>
+  <div id="tooltip" class="hidden"></div>
+  <div id="hint"></div>
+
+  <div id="help" class="hidden">
+    <div class="help-box">
+      <h2>Exploring the pipeline</h2>
+      <ul>
+        <li><b>Districts</b> are workflows. Their walls carry gates: <code>take</code> inputs on the west wall, <code>emit</code> outputs on the east wall.</li>
+        <li><b>Buildings</b> are processes. Inputs stick out of the west face, outputs out of the east face, coloured by data type.</li>
+        <li><b>Crates</b> are values: files, params and channels a workflow builds itself.</li>
+        <li><b>Pipes</b> carry outputs to inputs. Long pipes rise over the buildings as skyways.</li>
+        <li><b>Towers</b> to the north are config: the base config and each profile. Select one to see beams to the processes its selectors match. Roof flags mark processes that publish, cyan cubes mark ones with <code>ext.*</code> settings, under the active profiles.</li>
+        <li>Select a process and use <b>ride ▶</b> beside an input or output to follow the data through the pipes and gates.</li>
+      </ul>
+      <h3>Orbit mode</h3>
+      <p>Drag to rotate, right-drag to pan, scroll to zoom. Click to inspect, double-click to focus.</p>
+      <h3>Fly mode (F)</h3>
+      <p>Click to capture the mouse. W A S D to move, Space or E up, C or Q down, Shift to go fast. Click to inspect what is under the crosshair. Esc releases the mouse.</p>
+      <h3>Keys</h3>
+      <p>F fly or orbit · O overview · P play or pause the simulation · L labels · / search · ? this help</p>
+      <button id="help-close">Close</button>
+    </div>
+  </div>
+
+  <div id="loading">Loading world…</div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
