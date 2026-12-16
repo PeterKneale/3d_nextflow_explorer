@@ -4,11 +4,36 @@ import { PointerLockControls } from 'three/addons/PointerLockControls.js';
 
 const FLY_SPEED = 22;
 const EYE = 1.6;
+// clips the pipe voxels right beside the eye while riding
+const RIDE_NEAR = 2;
+
+/** Resample a polyline every 0.5 units and box-filter it three times, so right-angle pipe corners become curves. */
+function smoothPath(path, step = 0.5, radius = 3) {
+  const pts = [path[0].clone()];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const n = Math.ceil(a.distanceTo(path[i]) / step);
+    for (let k = 1; k <= n; k++) pts.push(a.clone().lerp(path[i], k / n));
+  }
+  let cur = pts;
+  for (let pass = 0; pass < 3; pass++) {
+    cur = cur.map((p, i) => {
+      if (i === 0 || i === cur.length - 1) return p;
+      const lo = Math.max(0, i - radius);
+      const hi = Math.min(cur.length - 1, i + radius);
+      const sum = new THREE.Vector3();
+      for (let j = lo; j <= hi; j++) sum.add(cur[j]);
+      return sum.divideScalar(hi - lo + 1);
+    });
+  }
+  return cur;
+}
 
 /** Orbit and first-person fly cameras over one PerspectiveCamera, plus animated focus and rides. */
 export class CameraRig {
   constructor(camera, dom) {
     this.camera = camera;
+    this.baseNear = camera.near;
     this.dom = dom;
     this.orbit = new OrbitControls(camera, dom);
     this.orbit.enableDamping = true;
@@ -88,19 +113,27 @@ export class CameraRig {
   }
 
   /** Fly the camera along a list of points, just above the pipe, looking ahead. */
-  rideAlong(points, onEnd) {
+  rideAlong(path, onEnd) {
     this.tween = null;
-    if (points.length < 2) return;
+    if (path.length < 2) return;
+    const points = smoothPath(path);
     const lengths = [0];
     for (let i = 1; i < points.length; i++) lengths.push(lengths[i - 1] + points[i].distanceTo(points[i - 1]));
     const total = lengths.at(-1);
     this.ride = { points, lengths, total, travelled: 0, speed: total / THREE.MathUtils.clamp(total / 22, 3, 14), onEnd, look: null };
     this.orbit.enabled = false;
+    this.setNear(RIDE_NEAR);
+  }
+
+  setNear(near) {
+    this.camera.near = near;
+    this.camera.updateProjectionMatrix();
   }
 
   stopRide() {
     if (!this.ride) return;
     this.ride = null;
+    this.setNear(this.baseNear);
     if (this.mode === 'orbit') {
       this.orbit.target.copy(this.lookPoint());
       this.orbit.enabled = true;
